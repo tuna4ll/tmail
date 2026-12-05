@@ -222,6 +222,8 @@ pub struct App {
     filter: InboxFilter,
     undo: Option<UndoAction>,
     confirm_delete: Option<String>,
+    /// Conversations marked with `t` by root id; actions then apply to all of them.
+    marked: std::collections::HashSet<String>,
     notice: Option<String>,
     mailbox_fingerprint: u64,
     pending_editor: Option<ComposeState>,
@@ -656,6 +658,7 @@ impl App {
             },
             undo: None,
             confirm_delete: None,
+            marked: Default::default(),
             notice: None,
             mailbox_fingerprint: 0,
             pending_editor: None,

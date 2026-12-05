@@ -110,6 +110,13 @@ impl App {
                         },
                     )
                 });
+                let marker = if self.marked.contains(&conversation.root_id) {
+                    format!("✓{marker}")
+                } else if self.marked.is_empty() {
+                    marker
+                } else {
+                    format!(" {marker}")
+                };
                 let subject = format!(
                     "{marker} {} · {}",
                     conversation.subject,
@@ -235,7 +242,12 @@ impl App {
         } else {
             let inbox = i18n::t("inbox");
             let filter = i18n::t(self.filter.label());
-            Line::from(if !self.query.is_empty() {
+            Line::from(if !self.marked.is_empty() {
+                format!(
+                    " {inbox} • {} ",
+                    i18n::t(&format!("{} marked", self.marked.len()))
+                )
+            } else if !self.query.is_empty() {
                 format!(" {inbox} • {filter} • /{} ", self.query)
             } else if self.filter != InboxFilter::All {
                 format!(" {inbox} • {filter} ")
@@ -664,6 +676,7 @@ pub(crate) const HELP: &[&str] = &[
     "  a  archive         d  move to Trash",
     "  d d  in Trash: delete permanently",
     "  M  move to another folder     J  spam / not spam",
+    "  t  mark conversations, then act on all of them   esc  clear marks",
     "  u  undo            c  compose",
     "  r  reply           A  reply all   F  forward",
     "  l  open links       v  attachments",

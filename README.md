@@ -66,6 +66,7 @@ tmail --demo
 | `c` `r` `A` `F` | Write, reply, reply all, forward |
 | `a` `d` | Archive, move to Trash |
 | `m` `s` | Mark read or unread, star |
+| `t` | Mark conversations, then archive, delete, move or mark them all at once (`esc` clears) |
 | `u` | Undo the last action |
 | `/` | Search |
 | `g` `p` | Folders, accounts |

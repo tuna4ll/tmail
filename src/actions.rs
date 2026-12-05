@@ -45,27 +45,73 @@ impl App {
     /// conversation when it is chosen in the list. `folder_only` keeps just the
     /// conversation's messages in the open folder.
     pub(crate) fn action_targets(&self, folder_only: bool) -> Vec<usize> {
-        if self.reader.is_none()
-            && self.focus == Pane::Inbox
-            && let Some(conversation) = self.selected_conversation()
-        {
-            return conversation
-                .positions
-                .iter()
-                .copied()
-                .filter(|index| {
-                    self.mails.get(*index).is_some_and(|mail| {
-                        !folder_only
-                            || self.built_everywhere
-                            || mail_folder(mail) == self.active_folder
-                    })
-                })
-                .collect();
-        }
-        self.active_mail_id()
-            .and_then(|id| self.mails.iter().position(|mail| mail.id == id))
+        self.action_groups(folder_only).concat()
+    }
+
+    /// The targets of an action, one group per conversation. Marked conversations win
+    /// over the highlighted one while the list has focus.
+    pub(crate) fn action_groups(&self, folder_only: bool) -> Vec<Vec<usize>> {
+        let in_list = self.reader.is_none() && self.focus == Pane::Inbox;
+        let marked = self.marked_conversations();
+        let conversations: Vec<&Conversation> = if in_list && !marked.is_empty() {
+            marked
+        } else if in_list && let Some(conversation) = self.selected_conversation() {
+            vec![conversation]
+        } else {
+            return vec![
+                self.active_mail_id()
+                    .and_then(|id| self.mails.iter().position(|mail| mail.id == id))
+                    .into_iter()
+                    .collect(),
+            ];
+        };
+        conversations
             .into_iter()
+            .map(|conversation| {
+                conversation
+                    .positions
+                    .iter()
+                    .copied()
+                    .filter(|index| {
+                        self.mails.get(*index).is_some_and(|mail| {
+                            !folder_only
+                                || self.built_everywhere
+                                || mail_folder(mail) == self.active_folder
+                        })
+                    })
+                    .collect()
+            })
             .collect()
+    }
+
+    /// The marked conversations that are on screen; marks hidden by a search or filter
+    /// are left out so an action never touches mail the user cannot see.
+    pub(crate) fn marked_conversations(&self) -> Vec<&Conversation> {
+        if self.marked.is_empty() {
+            return Vec::new();
+        }
+        self.visible_conversations()
+            .into_iter()
+            .map(|index| &self.conversations[index])
+            .filter(|conversation| self.marked.contains(&conversation.root_id))
+            .collect()
+    }
+
+    /// Marks or unmarks the highlighted conversation and moves to the next one.
+    pub(crate) fn toggle_mark(&mut self) {
+        let Some(root) = self
+            .selected_conversation()
+            .map(|conversation| conversation.root_id.clone())
+        else {
+            return;
+        };
+        if !self.marked.remove(&root) {
+            self.marked.insert(root);
+        }
+        if self.selected + 1 < self.visible_conversations().len() {
+            self.selected += 1;
+            self.sync_workspace();
+        }
     }
 
     /// Applies `change` to each target, keeping every file move so `u` can undo them.
@@ -118,13 +164,16 @@ impl App {
             demo_mails: snapshot,
             label,
         });
+        self.marked.clear();
         self.refresh_fingerprint();
         self.rebuild_mailbox(keep.as_deref());
     }
 
     pub(crate) fn toggle_read(&mut self) {
-        let targets = self.action_targets(false);
-        // Anything unread makes the action "mark read"; otherwise it marks unread.
+        let groups = self.action_groups(false);
+        let targets = groups.concat();
+        // Anything unread makes the action "mark read"; otherwise it marks each
+        // conversation's newest message unread.
         let seen = targets.iter().any(|index| self.mails[*index].unread);
         let targets: Vec<usize> = if seen {
             targets
@@ -132,7 +181,10 @@ impl App {
                 .filter(|index| self.mails[*index].unread)
                 .collect()
         } else {
-            targets.last().copied().into_iter().collect()
+            groups
+                .iter()
+                .filter_map(|group| group.last().copied())
+                .collect()
         };
         let label = if seen { "Marked read" } else { "Marked unread" };
         self.change_messages(&targets, label, |source, mail| {
@@ -143,7 +195,8 @@ impl App {
     }
 
     pub(crate) fn toggle_starred(&mut self) {
-        let targets = self.action_targets(false);
+        let groups = self.action_groups(false);
+        let targets = groups.concat();
         // A starred conversation is unstarred; otherwise its newest message gets the star.
         let starred: Vec<usize> = targets
             .iter()
@@ -152,7 +205,10 @@ impl App {
             .collect();
         let star = starred.is_empty();
         let targets: Vec<usize> = if star {
-            targets.last().copied().into_iter().collect()
+            groups
+                .iter()
+                .filter_map(|group| group.last().copied())
+                .collect()
         } else {
             starred
         };
@@ -243,6 +299,7 @@ impl App {
         self.confirm_delete = None;
         self.reader = None;
         self.undo = None;
+        self.marked.clear();
         targets.sort_unstable_by(|a, b| b.cmp(a));
         let count = targets.len();
         for index in targets {
