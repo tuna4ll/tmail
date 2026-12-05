@@ -366,7 +366,7 @@ These are the actions you can rebind:
 | `accounts` | `p` | | `quit` | `q` |
 | `search` | `/` | | `help` | `?` |
 | `command` | `:` | | `spam` | `J` |
-| `contact` | `K` | | | |
+| `contact` | `K` | | `mark` | `t` |
 
 For keys that run your own code, use a script.
 
