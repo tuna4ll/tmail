@@ -13,9 +13,10 @@ use rataflow::{
 };
 use ratatui::{
     Frame,
+    buffer::Buffer,
     layout::Rect,
     style::{Modifier, Style},
-    widgets::{Block, Borders},
+    widgets::{Block, Borders, Widget},
 };
 
 /// Rows a card uses besides the body preview: borders, subject, sender, a gap and
@@ -81,6 +82,8 @@ pub struct Workspace {
     mails: Vec<Mail>,
     selected_mail_id: String,
     layout: CardLayout,
+    /// The next draw should fit the conversation and center the selected mail.
+    focus_selected: bool,
 }
 
 /// The viewport delta for a pan key, if this key pans.
@@ -114,6 +117,7 @@ impl Workspace {
             mails: mails.to_vec(),
             selected_mail_id,
             layout,
+            focus_selected: true,
         }
     }
 
@@ -121,6 +125,7 @@ impl Workspace {
         self.mails = mails.to_vec();
         self.selected_mail_id = newest_mail_id(&self.mails, selected_mail_id);
         self.flow = conversation_flow(&self.mails, &self.selected_mail_id, self.layout);
+        self.focus_selected = true;
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
@@ -139,6 +144,11 @@ impl Workspace {
         if layout != self.layout {
             self.layout = layout;
             self.flow = conversation_flow(&self.mails, &self.selected_mail_id, layout);
+            self.focus_selected = true;
+        }
+
+        if self.focus_selected {
+            self.place_selection(inner);
         }
 
         frame.render_widget(block, area);
@@ -162,6 +172,37 @@ impl Workspace {
                 );
             frame.render_widget(map, inner);
         }
+    }
+
+    /// Applies the deferred fit-view and places the initial viewport. A snake
+    /// map is centred horizontally as a group, while the selected mail stays in
+    /// the middle vertically. Other arrangements centre the selected mail.
+    fn place_selection(&mut self, inner: Rect) {
+        if inner.width < 2 || inner.height < 2 {
+            return;
+        }
+        let mut scratch = Buffer::empty(inner);
+        (&mut self.flow).render(inner, &mut scratch);
+        if matches!(self.layout.arrangement, Arrangement::Snake(_)) {
+            let group = self
+                .flow
+                .nodes()
+                .map(Node::bounds)
+                .reduce(|a, b| a.union(&b));
+            let selected = self
+                .flow
+                .nodes()
+                .find(|node| node.selected)
+                .map(Node::bounds);
+            if let (Some(group), Some(selected)) = (group, selected) {
+                self.flow.center_on((group.center().x, selected.center().y));
+            } else {
+                self.flow.center_on_selected();
+            }
+        } else {
+            self.flow.center_on_selected();
+        }
+        self.focus_selected = false;
     }
 
     pub fn handle_mouse(&mut self, mouse: MouseEvent) -> Option<String> {
@@ -214,10 +255,11 @@ impl Workspace {
     }
 
     fn needs_minimap(&self, area: Rect) -> bool {
-        if area.width < 48 || area.height < 12 {
-            return false;
-        }
+        area.width >= 48 && area.height >= 12 && self.conversation_overflows(area)
+    }
 
+    /// Whether the conversation is larger than the canvas at the current zoom.
+    fn conversation_overflows(&self, area: Rect) -> bool {
         let bounds = self
             .flow
             .nodes()
@@ -478,8 +520,8 @@ fn selected_path_ids<'a>(mails: &'a [Mail], selected_mail_id: &str) -> HashSet<&
 
 #[cfg(test)]
 mod tests {
-    use crate::mail::demo_mails;
-    use ratatui::{Terminal, backend::TestBackend};
+    use crate::mail::{Mail, demo_mails};
+    use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 
     use super::{
         Arrangement, CardLayout, FlowOrientation, Workspace, arrangement, card_height,
@@ -492,6 +534,22 @@ mod tests {
             card_width: 40,
             preview_lines: 3,
         }
+    }
+
+    fn chain(length: usize) -> Vec<Mail> {
+        (0..length)
+            .map(|index| {
+                let id = format!("mail-{index}");
+                let parent = index.checked_sub(1).map(|parent| format!("mail-{parent}"));
+                Mail::new(
+                    &id,
+                    "ada@example.com",
+                    "re: project",
+                    "body",
+                    parent.as_deref(),
+                )
+            })
+            .collect()
     }
 
     #[test]
@@ -612,6 +670,88 @@ mod tests {
 
         workspace.show_conversation(&mails, "project-2");
         assert_eq!(workspace.selected_mail_id().as_deref(), Some("project-3"));
+    }
+
+    #[test]
+    fn centers_snake_columns_as_a_group() {
+        let mails = chain(6);
+        let layout = layout(Arrangement::Snake(2));
+        let mut workspace = Workspace::new(&mails, "mail-0");
+        workspace.layout = layout;
+        workspace.flow = conversation_flow(&mails, &workspace.selected_mail_id, layout);
+        workspace.focus_selected = true;
+
+        let inner = Rect::new(0, 0, 104, 40);
+        workspace.place_selection(inner);
+
+        let rects: Vec<_> = mails
+            .iter()
+            .map(|mail| workspace.flow.node_terminal_rect(&mail.id).unwrap())
+            .collect();
+        let left = rects.iter().map(|rect| rect.0).min().unwrap();
+        let right = rects.iter().map(|rect| rect.2).max().unwrap();
+        let group_center_x = (left + right) as f64 / 2.0;
+        assert!(
+            (group_center_x - 52.0).abs() <= 1.5,
+            "snake columns should be centred as a group, got {group_center_x}"
+        );
+
+        let (_, top, _, bottom) = workspace
+            .flow
+            .node_terminal_rect("mail-5")
+            .expect("the newest mail should be in the map");
+        let selected_center_y = (top + bottom) as f64 / 2.0;
+        assert!(
+            (selected_center_y - 20.0).abs() <= 1.5,
+            "newest mail should stay vertically centred, got {selected_center_y}"
+        );
+    }
+
+    #[test]
+    fn centers_the_newest_mail_even_when_the_chain_fits() {
+        let mails = chain(3);
+        let mut workspace = Workspace::new(&mails, "mail-0");
+        let backend = TestBackend::new(200, 50);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        terminal
+            .draw(|frame| workspace.draw(frame, frame.area(), true))
+            .unwrap();
+
+        let (left, top, right, bottom) = workspace
+            .flow
+            .node_terminal_rect("mail-2")
+            .expect("the newest mail should be in the map");
+        let center = ((left + right) as f64 / 2.0, (top + bottom) as f64 / 2.0);
+        assert!(
+            (center.0 - 100.0).abs() <= 1.5 && (center.1 - 25.0).abs() <= 1.5,
+            "newest mail should be centered, got {center:?}"
+        );
+    }
+
+    #[test]
+    fn centers_the_newest_mail_when_the_chain_overflows() {
+        let mails = chain(12);
+        let mut workspace = Workspace::new(&mails, "mail-0");
+        assert_eq!(workspace.selected_mail_id().as_deref(), Some("mail-11"));
+        let backend = TestBackend::new(120, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        terminal
+            .draw(|frame| workspace.draw(frame, frame.area(), true))
+            .unwrap();
+
+        let (left, top, right, bottom) = workspace
+            .flow
+            .node_terminal_rect("mail-11")
+            .expect("the newest mail should be in the map");
+        let center = ((left + right) as f64 / 2.0, (top + bottom) as f64 / 2.0);
+        // The workspace block has a one-cell border, so its canvas center is
+        // at (60, 20) on a 120x40 terminal.
+        assert!(
+            (center.0 - 60.0).abs() <= 1.5 && (center.1 - 20.0).abs() <= 1.5,
+            "newest mail should be centered, got {center:?}"
+        );
     }
 
     #[test]
