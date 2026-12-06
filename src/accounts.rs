@@ -291,6 +291,7 @@ impl App {
         self.last_sync.clear();
         self.stop_watchers();
         self.active_folder = "INBOX".into();
+        self.marked.clear();
         self.query.clear();
         self.filter = InboxFilter::All;
         self.undo = None;
@@ -418,6 +419,7 @@ impl App {
         };
         self.source = source;
         self.active_folder = "INBOX".into();
+        self.marked.clear();
         self.filter = InboxFilter::All;
         self.query.clear();
         self.undo = None;

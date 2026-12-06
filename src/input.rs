@@ -201,6 +201,10 @@ impl App {
                 self.toggle_read();
                 return;
             }
+            KeyCode::Char('t') if self.reader.is_none() && self.focus == Pane::Inbox => {
+                self.toggle_mark();
+                return;
+            }
             KeyCode::Char('s') => {
                 self.toggle_starred();
                 return;
@@ -358,6 +362,8 @@ impl App {
         }
 
         match (key.modifiers, key.code) {
+            (_, KeyCode::Esc) if !self.marked.is_empty() => self.marked.clear(),
+
             (_, KeyCode::Esc) if !self.query.is_empty() => {
                 self.query.clear();
                 self.refresh_inbox();
@@ -592,6 +598,7 @@ impl App {
                         } else {
                             self.active_folder = folder.name.clone();
                             self.reader = None;
+                            self.marked.clear();
                             self.rebuild_mailbox(None);
                         }
                     }
